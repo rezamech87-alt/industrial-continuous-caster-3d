@@ -152,7 +152,7 @@ export const useSimStore = create<SimStore>((set, get) => ({
   transparentView: false,
   globalTransparency: 0,
   componentTransparency: {},
-  strandShellTransparency: 40,
+  strandShellTransparency: 0, // solid steel by default; Transparent View opens it to show the liquid core
   sectionS: 12,
   explodeFactor: 0,
   oscExaggerated: false,
@@ -399,7 +399,7 @@ export const useSimStore = create<SimStore>((set, get) => ({
   toggleTransparentView: () =>
     set((s) => {
       const on = !s.transparentView
-      return { transparentView: on, globalTransparency: on ? 72 : 0 }
+      return { transparentView: on, globalTransparency: on ? 72 : 0, strandShellTransparency: on ? 45 : 0 }
     }),
   setGlobalTransparency: (pct) => set({ globalTransparency: Math.max(0, Math.min(100, pct)), transparentView: pct > 5 }),
   setComponentTransparency: (id, pct) =>

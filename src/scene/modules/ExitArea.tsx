@@ -8,12 +8,14 @@
  */
 import { useEffect, useMemo, useRef } from 'react'
 import { useFrame } from '@react-three/fiber'
-import { Edges } from '@react-three/drei'
 import * as THREE from 'three'
 import { componentOpacity, useSimStore, type DefectId } from '../../store/useSimStore'
 import { pathPoint } from '../../sim/geometry'
-import { CASTER_TYPES } from '../../sim/config'
-import { shellMatProps, steelColor } from '../materials'
+import { softSprite } from '../fx'
+import { crispLathe, GROUND_Y, HotSteel, Ind, Parts, plantDims, useParts, type V3 } from '../kit'
+import { steelColor } from '../materials'
+
+const SPARKS = 160
 
 export function ExitArea() {
   const ctx = useSimStore((s) => s.ctx)
@@ -28,9 +30,7 @@ export function ExitArea() {
   const c = ctx.cfg
   const L = ctx.layout
   const g = L.geom
-  const tSpec = CASTER_TYPES[c.type]
-  const wM = c.widthMm / 1000
-  const thM = tSpec.shape === 'round' ? wM : c.thicknessMm / 1000
+  const { wM, thM, strandHalf } = plantDims(ctx)
 
   const opCutter = componentOpacity({ globalTransparency: globalT, componentTransparency: compT }, 'cutter')
 
@@ -39,6 +39,9 @@ export function ExitArea() {
   const torchRRef = useRef<THREE.Group>(null)
   const flameLRef = useRef<THREE.Mesh>(null)
   const flameRRef = useRef<THREE.Mesh>(null)
+  const sparksRef = useRef<THREE.Points>(null)
+  const cutLightRef = useRef<THREE.PointLight>(null)
+  const sparkPos = useMemo(() => new Float32Array(SPARKS * 3), [])
   const dummyHeadRef = useRef<THREE.Group>(null)
   const tableRollInstRef = useRef<THREE.InstancedMesh>(null)
   const slabMeshRefs = useRef<(THREE.Mesh | null)[]>([])
@@ -46,7 +49,7 @@ export function ExitArea() {
   // Run-out table rollers from supportedLengthM to runoutEndS
   const tableRolls = useMemo(() => {
     const arr: number[] = []
-    for (let s = c.supportedLengthM + 0.8; s <= L.runoutEndS; s += 1.2) {
+    for (let s = c.supportedLengthM + 0.8; s <= L.runoutEndS; s += 0.95) {
       arr.push(g.radiusM + (s - g.arcEndS))
     }
     return arr
@@ -90,6 +93,23 @@ export function ExitArea() {
     }
     if (flameLRef.current) flameLRef.current.visible = cutting
     if (flameRRef.current) flameRRef.current.visible = cutting && sim.cutter.torches === 2
+    if (cutLightRef.current) cutLightRef.current.intensity = cutting ? 7 + 2 * Math.sin(sim.t * 31) : 0
+    if (sparksRef.current) {
+      sparksRef.current.visible = cutting
+      if (cutting) {
+        const zL = torchLRef.current?.position.z ?? 0
+        const zR = torchRRef.current?.position.z ?? 0
+        for (let i = 0; i < SPARKS; i++) {
+          const ph = (sim.t * 1.4 + i * 0.0731) % 1
+          const a = i * 2.399
+          const v = 0.25 + ((i * 7919) % 100) / 130
+          sparkPos[i * 3] = Math.cos(a) * v * ph
+          sparkPos[i * 3 + 1] = -thM / 2 - 1.35 * ph * ph
+          sparkPos[i * 3 + 2] = (sim.cutter.torches === 2 && i % 2 ? zR : zL) + Math.sin(a) * v * ph
+        }
+        sparksRef.current.geometry.attributes.position.needsUpdate = true
+      }
+    }
 
     // 2. Dummy bar head along strand path OR parked overhead
     if (dummyHeadRef.current) {
@@ -135,8 +155,7 @@ export function ExitArea() {
       const mat = m.material as THREE.MeshStandardMaterial
       steelColor(sl.tempC, tmpCol)
       mat.color.copy(tmpCol)
-      mat.emissive.copy(tmpCol)
-      mat.emissiveIntensity = sl.tempC > 650 ? 0.45 : 0.05
+      mat.emissiveIntensity = sl.tempC > 550 ? 1.2 : 0
     })
   })
 
@@ -146,9 +165,152 @@ export function ExitArea() {
   const dummyParkX = g.radiusM + (L.dummyParkS - g.arcEndS)
   void tick
 
+  const dummyBar = useParts(
+    (m) => {
+      const k = m('machine')
+      k.rbox(0, 0.05, 0, thM * 0.92, 0.45, wM * 0.88, 0.03)
+      m('steel').box(0, 0.3, 0, thM * 0.5, 0.12, wM * 0.8) // claw that keys into the first steel
+      const n = Math.max(1, Math.round((wM * 0.65) / 0.22))
+      for (let i = 0; i < 10; i++) {
+        const y = -(0.55 + i * 0.48)
+        for (let j = 0; j < n; j++) {
+          const z = -wM * 0.325 + (wM * 0.65 * (j + 0.5)) / n
+          k.rbox(0, y + (j % 2 ? 0.08 : -0.08), z, thM * 0.7, 0.5, (wM * 0.65) / n - 0.02, 0.03)
+        }
+        m('steel').cyl(0, y + 0.24, 0, thM * 0.17, wM * 0.7, 'z', 16)
+      }
+    },
+    [thM, wM],
+  )
+  const rack = useParts(
+    (m) => {
+      const zL = strandHalf + 1.35
+      for (const z of [-(wM / 2 + 0.2), wM / 2 + 0.2]) m('green').beam([-3.4, 0, z], [3.4, 0, z], 0.24, 0.16)
+      for (const x of [-2.8, 0, 2.8]) {
+        m('green').beam([x, -0.02, -zL], [x, -0.02, zL], 0.22, 0.18)
+        for (const s of [-1, 1]) {
+          m('green').beam([x, GROUND_Y - 2.05, s * zL], [x, 0, s * zL], 0.24, 0.22)
+          m('concrete').box(x, GROUND_Y - 1.95, s * zL, 0.6, 0.2, 0.6)
+          m('green').bar([x, -0.7, s * zL], [x, -0.1, s * (zL - 0.6)], 0.08)
+        }
+      }
+      for (let x = -3; x <= 3; x += 1) m('steel').cyl(x, 0.13, 0, 0.06, wM + 0.36, 'z', 14)
+    },
+    [wM, strandHalf],
+  )
+  const cutter = useParts(
+    (m) => {
+      const zL = strandHalf + 0.85
+      const o = m('orange')
+      for (const x of [-0.45, 0.45]) o.rbox(x, 1.42, 0, 0.3, 0.42, zL * 2 + 0.3, 0.03)
+      for (const s of [-1, 1]) {
+        const z = s * zL
+        o.rbox(0, 1.42, z, 1.5, 0.42, 0.34, 0.03)
+        for (const x of [-0.55, 0.55]) o.rbox(x, 0.45, z, 0.3, 1.6, 0.26, 0.03)
+        o.rbox(0, -0.32, z, 1.7, 0.26, 0.3, 0.03)
+        for (const x of [-0.6, 0.6]) m('dark').cyl(x, -0.5, z, 0.17, 0.13, 'z', 24)
+        for (let i = 0; i < 5; i++) m('dark').box(-0.68 + i * 0.34, -0.32, z + s * 0.155, 0.1, 0.26, 0.005, 0, 0, 0.5)
+        // Strand clamp arm with cylinder, upstream of the cut
+        o.bar([-0.9, 1.35, s * (wM / 2 + 0.3)], [-0.9, 0.05, s * (wM / 2 + 0.12)], 0.14, 0.12)
+        m('chrome').rod([-0.62, 1.15, s * (wM / 2 + 0.5)], [-0.85, 0.75, s * (wM / 2 + 0.24)], 0.03)
+        m('dark').box(-0.9, 0, s * (wM / 2 + 0.07), 0.22, 0.2, 0.1)
+      }
+      // Torch cross rails, drive, gas hoses, walkway
+      for (const y of [1.12, 1.22]) m('steel').cyl(0, y, 0, 0.03, zL * 2 - 0.3, 'z', 12)
+      m('blue').motor(0.2, 1.78, zL - 0.4, 0.13, 0.42, 'z')
+      m('white').rbox(-0.3, 1.8, -zL + 0.45, 0.6, 0.35, 0.7, 0.03)
+      m('rubber').pipe([[0.05, 1.68, -zL + 0.6], [0.05, 1.72, 0], [0.05, 1.68, zL - 0.7]], 0.028, 8)
+    },
+    [wM, strandHalf],
+  )
+  const torch = useParts(
+    (m) => {
+      m('dark').rbox(0, 0.45, 0, 0.3, 0.22, 0.24, 0.03)
+      m('brass').cyl(0, 0, 0, 0.032, 0.72, 'y', 14).cyl(0, -0.4, 0, 0.035, 0.1, 'y', 14, 0.02)
+      for (const x of [-0.05, 0.05]) m('steel').cyl(x, 0.1, 0, 0.012, 0.6, 'y', 8)
+      m('red').pipe([[0.05, 0.4, 0], [0.12, 0.7, 0], [0.05, 0.95, 0]], 0.014, 6)
+      m('blue').pipe([[-0.05, 0.4, 0], [-0.12, 0.7, 0], [-0.05, 0.95, 0]], 0.014, 6)
+    },
+    [],
+  )
+  const rollY = -(thM / 2 + 0.17)
+  const table = useParts(
+    (m) => {
+      const xa = tableRolls[0] - 0.5
+      const xb = runoutEndX + 0.6
+      const zF = strandHalf + 0.32
+      for (const s of [-1, 1]) {
+        m('green').beam([xa, rollY - 0.28, s * zF], [xb, rollY - 0.28, s * zF], 0.36, 0.22)
+        for (let x = xa + 0.4; x < xb; x += 2.85) {
+          m('green').beam([x, GROUND_Y + 0.1, s * zF], [x, rollY - 0.44, s * zF], 0.22, 0.2)
+          m('concrete').box(x, GROUND_Y + 0.06, s * zF, 0.5, 0.12, 0.5)
+          if (s > 0) m('green').beam([x, rollY - 0.62, -zF], [x, rollY - 0.62, zF], 0.16, 0.12)
+        }
+        for (const x of tableRolls) {
+          m('machine').rbox(x, rollY - 0.03, s * zF, 0.26, 0.17, 0.15, 0.04)
+          m('steel').cyl(x, rollY, s * zF, 0.045, 0.3, 'z', 14)
+        }
+        // Rail beam for the torch cutter
+        const zR = s * (strandHalf + 0.85)
+        const ra = cutterHomeX - 1.3
+        const rb = cutterHomeX + L.cutterRangeM + 1.6
+        m('green').beam([ra, -0.92, zR], [rb, -0.92, zR], 0.36, 0.24)
+        m('steel').box((ra + rb) / 2, -0.7, zR, rb - ra, 0.07, 0.08)
+        for (let x = ra + 0.3; x < rb; x += 2.2) m('green').beam([x, GROUND_Y, zR], [x, -1.1, zR], 0.2, 0.2)
+      }
+      // One geared motor on every second roll, on the drive side
+      tableRolls.forEach((x, i) => {
+        if (i % 2) return
+        const z = -(strandHalf + 0.62)
+        m('blue').rbox(x, rollY, z + 0.02, 0.24, 0.27, 0.2, 0.03).motor(x, rollY, z - 0.3, 0.095, 0.36, 'z')
+      })
+    },
+    [tableRolls, rollY, strandHalf, cutterHomeX, runoutEndX, L.cutterRangeM],
+  )
+  const tableRollGeo = useMemo(() => {
+    // Disc-type table roll: keeps contact with the hot slab small
+    const p: [number, number][] = [[0.01, -0.5], [0.6, -0.5]]
+    const n = 6
+    for (let i = 0; i < n; i++) {
+      const c0 = -0.42 + (0.84 * i) / (n - 1)
+      p.push([0.68, c0 - 0.05], [1, c0 - 0.04], [1, c0 + 0.04], [0.68, c0 + 0.05])
+    }
+    p.push([0.6, 0.5], [0.01, 0.5])
+    return crispLathe(p, 20)
+  }, [])
+  useEffect(() => () => tableRollGeo.dispose(), [tableRollGeo])
+
+  const yardX = runoutEndX + 2.5
+  const yard = useParts(
+    (m) => {
+      m('concrete').box(yardX + 0.5, GROUND_Y + 0.02, 4.6, 14, 0.04, 4.4)
+      for (const z of [2.55, 6.65]) m('yellow').box(yardX + 0.5, GROUND_Y + 0.05, z, 14, 0.02, 0.12)
+      for (let x = -5.5; x <= 6.5; x += 2) m('scale').box(yardX + x, GROUND_Y + 0.02 + (0.25 - thM / 2) / 2, 4.6, 0.25, Math.max(0.04, 0.23 - thM / 2), wM + 0.4)
+      // End stop
+      for (const s of [-1, 1]) m('red').rbox(runoutEndX + 0.9, -0.1, s * wM * 0.3, 0.35, 0.7, 0.3, 0.04)
+      m('dark').rbox(runoutEndX + 1.3, -0.7, 0, 0.5, 1.6, wM + 0.5, 0.05)
+      // Slab marking robot: base, column, two arms, marking head
+      const rx = runoutEndX - 3.8
+      const rz = strandHalf + 1.35
+      m('concrete').box(rx, GROUND_Y + 0.2, rz, 0.9, 0.4, 0.9)
+      m('dark').cyl(rx, GROUND_Y + 0.5, rz, 0.3, 0.2, 'y', 28)
+      m('orange').cyl(rx, GROUND_Y + 0.85, rz, 0.24, 0.55, 'y', 28).rbox(rx, GROUND_Y + 1.25, rz, 0.42, 0.42, 0.36, 0.08)
+      m('orange').bar([rx, GROUND_Y + 1.3, rz], [rx - 0.1, GROUND_Y + 2.35, rz + 0.25], 0.2, 0.24)
+      m('dark').cyl(rx - 0.1, GROUND_Y + 2.35, rz + 0.25, 0.17, 0.32, 'x', 24)
+      m('orange').bar([rx - 0.1, GROUND_Y + 2.35, rz + 0.25], [rx - 0.1, GROUND_Y + 2.15, rz - 0.75], 0.16, 0.18)
+      m('white').rbox(rx - 0.1, GROUND_Y + 2.03, rz - 0.85, 0.16, 0.3, 0.16, 0.03)
+    },
+    [yardX, runoutEndX, thM, wM, strandHalf],
+  )
+
+  const torches: [React.RefObject<THREE.Group | null>, React.RefObject<THREE.Mesh | null>, number][] = [
+    [torchLRef, flameLRef, 1],
+    [torchRRef, flameRRef, -1],
+  ]
+
   return (
     <group>
-      {/* 15. DUMMY BAR HEAD & OVERHEAD STORAGE RACK */}
+      {/* 15. DUMMY BAR & OVERHEAD STORAGE RACK */}
       <group
         onClick={(e) => {
           e.stopPropagation()
@@ -156,34 +318,10 @@ export function ExitArea() {
         }}
       >
         <group ref={dummyHeadRef}>
-          {/* Dummy bar claw head */}
-          <mesh castShadow>
-            <boxGeometry args={[thM * 0.92, 0.55, wM * 0.88]} />
-            <meshStandardMaterial color={selected === 'dummyBar' ? '#f59e0b' : '#64748b'} metalness={0.75} roughness={0.35} />
-          </mesh>
-          {/* Articulated steel chain links trailing behind head */}
-          {Array.from({ length: 10 }).map((_, i) => (
-            <mesh key={i} position={[0, -(0.55 + i * 0.48), 0]}>
-              <boxGeometry args={[thM * 0.72, 0.4, wM * 0.65]} />
-              <meshStandardMaterial color={i % 2 === 0 ? '#475569' : '#334155'} metalness={0.7} roughness={0.42} />
-            </mesh>
-          ))}
+          <Parts parts={dummyBar} hl={selected === 'dummyBar'} />
         </group>
-
-        {/* Overhead dummy bar storage rack structure */}
-        <group position={[dummyParkX + 2.5, 2.15, 0]}>
-          <mesh>
-            <boxGeometry args={[6.5, 0.14, wM + 0.8]} />
-            <meshStandardMaterial color="#334155" metalness={0.6} roughness={0.5} />
-          </mesh>
-          {[-2.8, 2.8].map((x, i) =>
-            [-(wM / 2 + 0.45), wM / 2 + 0.45].map((z, j) => (
-              <mesh key={`${i}-${j}`} position={[x, -1.8, z]}>
-                <boxGeometry args={[0.16, 3.6, 0.16]} />
-                <meshStandardMaterial color="#475569" metalness={0.6} roughness={0.5} />
-              </mesh>
-            )),
-          )}
+        <group position={[dummyParkX + 2.5, 2.05, 0]}>
+          <Parts parts={rack} />
         </group>
       </group>
 
@@ -196,40 +334,23 @@ export function ExitArea() {
           selectComponent('cutter')
         }}
       >
-        {/* Portal carriage frame riding on side rails */}
-        <mesh position={[0, 1.35, 0]} castShadow>
-          <boxGeometry args={[1.45, 0.34, wM + 1.8]} />
-          <meshStandardMaterial {...shellMatProps(opCutter, selected === 'cutter' ? '#f97316' : '#d97706', 0.45, 0.48)} />
-          <Edges color="#fde68a" />
-        </mesh>
-        {[-(wM / 2 + 0.85), wM / 2 + 0.85].map((z, i) => (
-          <mesh key={i} position={[0, 0.35, z]} castShadow>
-            <boxGeometry args={[1.4, 2.1, 0.24]} />
-            <meshStandardMaterial {...shellMatProps(opCutter, '#b45309', 0.5, 0.5)} />
-          </mesh>
+        <Parts parts={cutter} op={opCutter} hl={selected === 'cutter'} />
+        {torches.map(([tRef, fRef, s]) => (
+          <group key={s} ref={tRef} position={[0, 0.72, s * (wM / 2 + 0.15)]}>
+            <Parts parts={torch} />
+            <mesh ref={fRef} position={[0, -0.62, 0]} rotation={[Math.PI, 0, 0]} visible={false}>
+              <coneGeometry args={[0.035, 0.5, 14]} />
+              <meshStandardMaterial color="#cfe6ff" emissive="#8fc4ff" emissiveIntensity={3} transparent opacity={0.92} />
+            </mesh>
+          </group>
         ))}
-
-        {/* Left & Right Traveling Oxy-Fuel Torches */}
-        <group ref={torchLRef} position={[0, 0.72, wM / 2 + 0.15]}>
-          <mesh>
-            <cylinderGeometry args={[0.055, 0.04, 0.85, 10]} />
-            <meshStandardMaterial color="#cbd5e1" metalness={0.85} roughness={0.25} />
-          </mesh>
-          <mesh ref={flameLRef} position={[0, -0.58, 0]} visible={false}>
-            <coneGeometry args={[0.11, 0.48, 12]} />
-            <meshStandardMaterial color="#ffffff" emissive="#f97316" emissiveIntensity={3.5} transparent opacity={0.92} />
-          </mesh>
-        </group>
-        <group ref={torchRRef} position={[0, 0.72, -(wM / 2 + 0.15)]}>
-          <mesh>
-            <cylinderGeometry args={[0.055, 0.04, 0.85, 10]} />
-            <meshStandardMaterial color="#cbd5e1" metalness={0.85} roughness={0.25} />
-          </mesh>
-          <mesh ref={flameRRef} position={[0, -0.58, 0]} visible={false}>
-            <coneGeometry args={[0.11, 0.48, 12]} />
-            <meshStandardMaterial color="#ffffff" emissive="#f97316" emissiveIntensity={3.5} transparent opacity={0.92} />
-          </mesh>
-        </group>
+        <pointLight ref={cutLightRef} position={[0, 0.35, 0]} intensity={0} distance={9} color="#ffb060" />
+        <points ref={sparksRef} visible={false} frustumCulled={false} raycast={() => null}>
+          <bufferGeometry>
+            <bufferAttribute attach="attributes-position" args={[sparkPos, 3]} />
+          </bufferGeometry>
+          <pointsMaterial map={softSprite()} color={[5, 2.6, 0.8]} size={0.06} transparent depthWrite={false} blending={THREE.AdditiveBlending} />
+        </points>
       </group>
 
       {/* 17. RUN-OUT ROLLER TABLE & INDIVIDUAL GEARED MOTORS */}
@@ -239,55 +360,20 @@ export function ExitArea() {
           selectComponent('rollerTable')
         }}
       >
-        <instancedMesh ref={tableRollInstRef} args={[undefined, undefined, Math.max(1, tableRolls.length)]} castShadow>
-          <cylinderGeometry args={[1, 1, 1, 14]} />
-          <meshStandardMaterial color={selected === 'rollerTable' ? '#94a3b8' : '#64748b'} metalness={0.8} roughness={0.3} />
+        <instancedMesh key={tableRolls.length} ref={tableRollInstRef} args={[tableRollGeo, undefined, Math.max(1, tableRolls.length)]} castShadow receiveShadow frustumCulled={false}>
+          <Ind p="steel" color="#98938e" roughness={0.45} hl={selected === 'rollerTable'} />
         </instancedMesh>
-        {/* Table side beams & individual compact geared motors */}
-        <mesh position={[(cutterHomeX + runoutEndX) / 2, -0.35, wM / 2 + 0.32]}>
-          <boxGeometry args={[runoutEndX - cutterHomeX + 8, 0.35, 0.18]} />
-          <meshStandardMaterial color="#334155" metalness={0.6} roughness={0.5} />
-        </mesh>
-        <mesh position={[(cutterHomeX + runoutEndX) / 2, -0.35, -(wM / 2 + 0.32)]}>
-          <boxGeometry args={[runoutEndX - cutterHomeX + 8, 0.35, 0.18]} />
-          <meshStandardMaterial color="#334155" metalness={0.6} roughness={0.5} />
-        </mesh>
-        {tableRolls
-          .filter((_, idx) => idx % 2 === 0)
-          .map((x, idx) => (
-            <mesh key={idx} position={[x, -(thM / 2 + 0.17), -(wM / 2 + 0.62)]} rotation={[Math.PI / 2, 0, 0]}>
-              <cylinderGeometry args={[0.12, 0.12, 0.42, 10]} />
-              <meshStandardMaterial color="#2563eb" metalness={0.55} roughness={0.4} />
-            </mesh>
-          ))}
+        <Parts parts={table} hl={selected === 'rollerTable'} />
       </group>
 
-      {/* 18. CUT SLABS, MARKING MACHINE & SLAB STORAGE YARD */}
+      {/* 18. CUT SLABS, MARKING ROBOT & SLAB YARD */}
       <group
         onClick={(e) => {
           e.stopPropagation()
           selectComponent('slabYard')
         }}
       >
-        {/* Slab Marking Robot Arm near end of run-out table */}
-        <group position={[runoutEndX - 3.8, -0.4, wM / 2 + 1.15]}>
-          <mesh position={[0, 0.7, 0]}>
-            <boxGeometry args={[0.6, 1.4, 0.6]} />
-            <meshStandardMaterial color="#f59e0b" metalness={0.5} roughness={0.4} />
-          </mesh>
-          <mesh position={[0, 1.35, -0.5]}>
-            <boxGeometry args={[0.18, 0.18, 1.1]} />
-            <meshStandardMaterial color="#e2e8f0" metalness={0.7} roughness={0.3} />
-          </mesh>
-        </group>
-
-        {/* Slab Cooling Beds in Storage Yard */}
-        <mesh position={[runoutEndX + 2.5, -1.42, 4.6]}>
-          <boxGeometry args={[14, 0.16, 4.2]} />
-          <meshStandardMaterial color="#1e293b" metalness={0.6} roughness={0.7} />
-        </mesh>
-
-        {/* Live Cut Slabs */}
+        <Parts parts={yard} hl={selected === 'slabYard'} />
         {slabs.map((sl, idx) => (
           <mesh
             key={sl.id}
@@ -298,7 +384,8 @@ export function ExitArea() {
             receiveShadow
           >
             <boxGeometry args={[Math.max(0.25, sl.lengthM), thM, wM]} />
-            <meshStandardMaterial color="#b91c1c" emissive="#991b1b" emissiveIntensity={0.35} roughness={0.6} metalness={0.35} />
+            <HotSteel color="#b91c1c" />
+            {sl.stored && <SlabMark id={Number(sl.id) || idx} pos={[Math.max(0.25, sl.lengthM) / 2 + 0.004, 0, 0]} h={thM} />}
           </mesh>
         ))}
       </group>
@@ -311,6 +398,33 @@ export function ExitArea() {
   )
 }
 
+/** Painted slab number on the end face, as sprayed by the marking robot. */
+function SlabMark({ id, pos, h }: { id: number; pos: V3; h: number }) {
+  const tex = useMemo(() => {
+    const cv = document.createElement('canvas')
+    cv.width = 256
+    cv.height = 64
+    const c2 = cv.getContext('2d')
+    if (c2) {
+      c2.fillStyle = '#f4d24a'
+      c2.font = 'bold 54px monospace'
+      c2.textAlign = 'center'
+      c2.textBaseline = 'middle'
+      c2.fillText(`558 ${String(100 + (id % 900))}`, 128, 34)
+    }
+    const t = new THREE.CanvasTexture(cv)
+    t.colorSpace = THREE.SRGBColorSpace
+    return t
+  }, [id])
+  useEffect(() => () => tex.dispose(), [tex])
+  return (
+    <mesh position={pos} rotation={[0, Math.PI / 2, 0]}>
+      <planeGeometry args={[h * 3, h * 0.75]} />
+      <meshStandardMaterial map={tex} transparent roughness={0.8} polygonOffset polygonOffsetFactor={-2} />
+    </mesh>
+  )
+}
+
 function SlabDefectShowcase({ position, defect }: { position: [number, number, number]; defect: DefectId }) {
   return (
     <group position={position}>
@@ -318,7 +432,6 @@ function SlabDefectShowcase({ position, defect }: { position: [number, number, n
       <mesh castShadow>
         <boxGeometry args={[1.8, 0.34, 1.6]} />
         <meshStandardMaterial color="#475569" metalness={0.55} roughness={0.55} transparent opacity={defect === 'internalCrack' || defect === 'centerSegregation' || defect === 'inclusions' ? 0.35 : 0.95} />
-        <Edges color="#94a3b8" />
       </mesh>
 
       {/* Defect-specific 3D geometry overlay */}

@@ -93,7 +93,7 @@ export function cameraForPreset(preset: CameraPresetId, meniscusY: number, radiu
   const cutterX = radiusM + Math.max(0, supportedLengthM - (meniscusY - radiusM + (Math.PI / 2) * radiusM)) + 3
   switch (preset) {
     case 'full':
-      return { position: [12, meniscusY + 9, 37], target: [8, meniscusY * 0.54, 0] }
+      return { position: [15, meniscusY + 7.5, 39], target: [8.5, meniscusY * 0.62, 0] }
     case 'side':
       return { position: [10, meniscusY * 0.56, 38], target: [10, meniscusY * 0.52, 0] }
     case 'top':
@@ -103,17 +103,17 @@ export function cameraForPreset(preset: CameraPresetId, meniscusY: number, radiu
     case 'tundish':
       return { position: [4.5, meniscusY + 4.8, 7.5], target: [0, meniscusY + 2.1, 0] }
     case 'mould':
-      return { position: [3.2, meniscusY + 0.5, 4.2], target: [0, meniscusY - 0.35, 0] }
+      return { position: [2.5, meniscusY - 0.85, 2.15], target: [0, meniscusY - 0.42, 0] }
     case 'oscillator':
-      return { position: [-4.2, meniscusY - 0.1, 3.6], target: [-0.8, meniscusY - 0.4, 0] }
+      return { position: [-3.4, meniscusY - 1.7, 3.4], target: [-0.8, meniscusY - 0.75, 0] }
     case 'segment':
-      return { position: [radiusM * 0.42 + 4.2, radiusM * 0.58 + 1.5, 5.8], target: [radiusM * 0.35, radiusM * 0.55, 0] }
+      return { position: [radiusM * 0.42 + 2.4, radiusM * 0.58 + 1.6, 4.9], target: [radiusM * 0.35, radiusM * 0.55, 0] }
     case 'straightener':
       return { position: [arcEndX + 2.5, 3.4, 7.5], target: [arcEndX + 0.5, 0.3, 0] }
     case 'driveStation':
-      return { position: [arcEndX + 4.2, 3.2, -7.8], target: [arcEndX + 3.2, 0.5, -2.2] }
+      return { position: [arcEndX - 0.6, 1.6, -6.2], target: [arcEndX + 0.3, 0, -2.2] }
     case 'gearbox':
-      return { position: [arcEndX + 5.6, 2.0, -5.8], target: [arcEndX + 4.0, 0.35, -3.2] }
+      return { position: [arcEndX + 6.2, 2.1, -8.4], target: [arcEndX + 4.2, 0.3, -5.2] }
     case 'dummyBar':
       return { position: [cutterX + 2, 4.5, 10], target: [cutterX + 2, 0.4, 0] }
     case 'torch':

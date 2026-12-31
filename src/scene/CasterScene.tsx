@@ -3,14 +3,18 @@
  * transitions, "Steel Tour" path from ladle to slab, optional 3D sensor markers,
  * fixed-step physics driver, and browser MediaRecorder video export with author watermark.
  */
-import { useEffect, useMemo, useRef } from 'react'
+import { Suspense, useEffect, useMemo, useRef } from 'react'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
-import { ContactShadows, Grid, Html, OrbitControls } from '@react-three/drei'
+import { Environment, Html, OrbitControls } from '@react-three/drei'
 import * as THREE from 'three'
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib'
 import { useSimStore } from '../store/useSimStore'
 import { cameraForPreset } from '../sim/components'
 import { pathPoint } from '../sim/geometry'
+import foundryHdr from '../assets/env/foundry.hdr?url'
+import { Finishing } from './fx'
+import { plantDims, POUR_X } from './kit'
+import { Hall } from './modules/Hall'
 import { StructureAndAux } from './modules/StructureAndAux'
 import { LadleTurret } from './modules/LadleTurret'
 import { TundishAndMould } from './modules/TundishAndMould'
@@ -96,7 +100,7 @@ function CameraRig() {
       dampingFactor={0.08}
       minDistance={1.4}
       maxDistance={95}
-      maxPolarAngle={Math.PI * 0.49}
+      maxPolarAngle={Math.PI * 0.52}
       onStart={() => {
         animating.current = false
         if (useSimStore.getState().tourActive) useSimStore.getState().setTourActive(false)
@@ -118,7 +122,7 @@ function SensorMarkers() {
   void tick
 
   const pins: { pos: [number, number, number]; label: string; val: string }[] = [
-    { pos: [0, g.meniscusY + 6.5, 1.8], label: lang === 'de' ? 'Pfannenwaage' : 'Ladle Weight', val: `${sim.ladles[sim.ladleOnTundish].steelT.toFixed(1)} t` },
+    { pos: [POUR_X, g.meniscusY + 6.5, 1.8], label: lang === 'de' ? 'Pfannenwaage' : 'Ladle Weight', val: `${sim.ladles[sim.ladleOnTundish].steelT.toFixed(1)} t` },
     { pos: [0, g.meniscusY + 2.6, 2.0], label: lang === 'de' ? 'Verteiler T / Gew.' : 'Tundish T / Wt', val: `${sim.tundishTempC.toFixed(0)} °C · ${sim.tundishT.toFixed(1)} t` },
     { pos: [1.2, g.meniscusY, 1.2], label: lang === 'de' ? 'Gießspiegel / ΔT' : 'Mould Level / ΔT', val: `${sim.mouldLevelMm.toFixed(1)} mm · ${sim.mouldDT.toFixed(1)} K` },
     { pos: [g.radiusM * 0.55, g.radiusM * 0.55, 1.5], label: lang === 'de' ? 'Spritzkühlung Z3' : 'Spray Zone 3', val: `${(sim.zones[3]?.surfaceC ?? 950).toFixed(0)} °C` },
@@ -140,6 +144,49 @@ function SensorMarkers() {
   )
 }
 
+/** Roof light with shadows that cover the machine, plus the warm light thrown by the hot strand. */
+function HallLights({ quality }: { quality: 'low' | 'medium' | 'high' }) {
+  const ctx = useSimStore((s) => s.ctx)
+  const d = plantDims(ctx)
+  const g = ctx.layout.geom
+  const sun = useRef<THREE.DirectionalLight>(null)
+  const midX = g.radiusM * 0.5 + d.cutterX * 0.3
+  useEffect(() => {
+    const l = sun.current
+    if (!l) return
+    l.target.position.set(midX, 4, 0)
+    l.target.updateMatrixWorld()
+  }, [midX])
+  const arc = [0.3, 0.62, 0.92].map((f) => pathPoint(g, g.verticalM + g.arcM * f))
+  return (
+    <>
+      <hemisphereLight args={['#eef4f8', '#a39a90', 1.05]} />
+      <directionalLight
+        ref={sun}
+        position={[midX + 13, 40, 21]}
+        intensity={2.5}
+        color="#fff4e4"
+        castShadow={quality !== 'low'}
+        shadow-mapSize-width={quality === 'high' ? 4096 : 2048}
+        shadow-mapSize-height={quality === 'high' ? 4096 : 2048}
+        shadow-camera-left={-34}
+        shadow-camera-right={34}
+        shadow-camera-top={26}
+        shadow-camera-bottom={-26}
+        shadow-camera-far={90}
+        shadow-bias={-0.0003}
+        shadow-normalBias={0.04}
+      />
+      <directionalLight position={[-24, 18, -14]} intensity={0.7} color="#cfe2ee" />
+      {arc.map((p, i) => (
+        <pointLight key={i} position={[p.x + p.ty * -1.1, p.y + 1.1, 0]} intensity={10} distance={8} color="#ff8a3a" />
+      ))}
+      <pointLight position={[d.cutterX - 5, 1.3, 0]} intensity={7} distance={8} color="#ff7a30" />
+      <pointLight position={[0.9, g.meniscusY + 0.7, 0]} intensity={2.5} distance={5} color="#ffa04a" />
+    </>
+  )
+}
+
 /** Exposes video recording helper on window / ref so TopBar can record the live WebGL canvas with watermark. */
 export interface RecorderHandle {
   start: () => void
@@ -154,7 +201,7 @@ export function CasterScene({ recorderRef }: { recorderRef: React.MutableRefObje
   const mediaRecRef = useRef<MediaRecorder | null>(null)
   const rafRef = useRef<number>(0)
 
-  const dpr = useMemo<[number, number]>(() => (quality === 'low' ? [1, 1] : quality === 'medium' ? [1, 1.5] : [1, 2]), [quality])
+  const dpr = useMemo<[number, number]>(() => (quality === 'low' ? [1, 1] : quality === 'medium' ? [1, 1.25] : [1, 1.75]), [quality])
 
   useEffect(() => {
     recorderRef.current = {
@@ -230,49 +277,23 @@ export function CasterScene({ recorderRef }: { recorderRef: React.MutableRefObje
       onCreated={({ gl }) => {
         glCanvasRef.current = gl.domElement
         gl.toneMapping = THREE.ACESFilmicToneMapping
-        gl.toneMappingExposure = 1.05
+        gl.toneMappingExposure = 1.0
       }}
-      className="w-full h-full bg-[#0b0e13]"
+      className="w-full h-full bg-[#aebac1]"
     >
-      <color attach="background" args={['#0b0e13']} />
-      <fog attach="fog" args={['#0b0e13', 65, 170]} />
-
-      {/* Industrial steel-plant lighting: cool overhead hall lights + warm molten glow */}
-      <ambientLight intensity={0.48} color="#cbd5e1" />
-      <hemisphereLight args={['#94a3b8', '#1e293b', 0.65]} />
-      <directionalLight
-        position={[22, 36, 26]}
-        intensity={1.55}
-        castShadow={quality !== 'low'}
-        shadow-mapSize-width={quality === 'high' ? 2048 : 1024}
-        shadow-mapSize-height={quality === 'high' ? 2048 : 1024}
-        shadow-camera-left={-35}
-        shadow-camera-right={45}
-        shadow-camera-top={30}
-        shadow-camera-bottom={-15}
-      />
-      <directionalLight position={[-18, 18, -20]} intensity={0.65} color="#7dd3fc" />
-      {/* Warm incandescent point light near mould & arc */}
-      <pointLight position={[2, 11, 1.5]} intensity={2.2} distance={18} color="#ff8c2b" />
-      <pointLight position={[12, 2.5, 1.2]} intensity={1.6} distance={18} color="#ff6a1a" />
-
-      <Grid
-        position={[12, -1.49, 0]}
-        args={[110, 48]}
-        cellSize={2}
-        cellThickness={0.5}
-        cellColor="#1e293b"
-        sectionSize={10}
-        sectionThickness={1}
-        sectionColor="#334155"
-        fadeDistance={90}
-      />
-      {quality === 'high' && <ContactShadows position={[12, -1.48, 0]} opacity={0.35} scale={80} blur={2.4} far={12} />}
+      <color attach="background" args={['#b9c5cb']} />
+      <fog attach="fog" args={['#b9c5cb', 70, 230]} />
+      <Suspense fallback={null}>
+        <Environment files={foundryHdr} environmentIntensity={0.9} />
+      </Suspense>
+      <HallLights quality={quality} />
+      <Finishing quality={quality} />
 
       <SimTicker />
       <CameraRig />
 
       {/* Complete 3D Continuous Casting Machine */}
+      <Hall />
       <StructureAndAux />
       <LadleTurret />
       <TundishAndMould />

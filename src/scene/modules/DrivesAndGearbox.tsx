@@ -6,11 +6,11 @@
  */
 import { useEffect, useMemo, useRef } from 'react'
 import { useFrame } from '@react-three/fiber'
-import { Edges } from '@react-three/drei'
 import * as THREE from 'three'
 import { componentOpacity, useSimStore } from '../../store/useSimStore'
 import { pathPoint } from '../../sim/geometry'
-import { createGearGeometry, shellMatProps, torqueColor } from '../materials'
+import { GROUND_Y, Ind, Parts, plantDims, useParts } from '../kit'
+import { createGearGeometry, torqueColor } from '../materials'
 
 export function DrivesAndGearbox() {
   const ctx = useSimStore((s) => s.ctx)
@@ -27,8 +27,7 @@ export function DrivesAndGearbox() {
   const c = ctx.cfg
   const L = ctx.layout
   const g = L.geom
-  const wM = c.widthMm / 1000
-  const thM = c.thicknessMm / 1000
+  const { thM, strandHalf, driveZ, heroZ } = plantDims(ctx)
 
   const opDrive = componentOpacity({ globalTransparency: globalT, componentTransparency: compT }, 'drives')
   const opGearbox = componentOpacity({ globalTransparency: globalT, componentTransparency: compT }, 'gearbox')
@@ -43,8 +42,8 @@ export function DrivesAndGearbox() {
       const ny = pt.tx
       const off = thM / 2 + rp.diameter / 2 + 0.015
       // Driven roll center (lower/outer-radius roll)
-      const rx = pt.x + nx * off
-      const ry = pt.y + ny * off
+      const rx = pt.x - nx * off
+      const ry = pt.y - ny * off
       return { index: d.index, rx, ry, angle: pt.angle, s: d.s }
     })
   }, [L.drives, L.rolls, g, thM])
@@ -69,7 +68,7 @@ export function DrivesAndGearbox() {
           mat.emissive.copy(tmpCol)
           mat.emissiveIntensity = d.failed ? 1.8 : 0.6 + load * 1.4
         } else {
-          mat.color.set('#334155')
+          mat.color.set('#8d959a')
           mat.emissive.set('#000000')
           mat.emissiveIntensity = 0
         }
@@ -77,18 +76,63 @@ export function DrivesAndGearbox() {
     }
   })
 
-  const driveZ = -(wM / 2 + 1.55)
-  const cardanLen = Math.abs(driveZ) - (wM / 2 + 0.2)
+  const rollEnd = strandHalf + 0.24
+  const cardanLen = Math.abs(driveZ) - 0.36 - rollEnd
+  const isHelical = c.gearbox === 'helicalBevel'
 
-  // Hero Gearbox Showcase placed cleanly at the straightener drive station (matches camera preset 'gearbox')
-  const heroPos: [number, number, number] = [g.radiusM + 4.0, 0.35, -3.2]
+  // One drive unit, shared by all stations. Output shaft along +z, motor along +x.
+  const drive = useParts(
+    (m) => {
+      const b = m('blue')
+      if (isHelical) {
+        b.rbox(0, -0.02, 0, 0.5, 0.46, 0.62, 0.04)
+        for (const z of [-0.2, 0, 0.2]) b.box(0, -0.02, z, 0.53, 0.42, 0.025)
+      } else {
+        // Planetary housing: stepped ring-gear casings with bolted flanges
+        b.lathe([[0.02, -0.3], [0.2, -0.3], [0.21, -0.12], [0.25, -0.12], [0.25, -0.08], [0.215, -0.08], [0.215, 0.06], [0.25, 0.06], [0.25, 0.1], [0.2, 0.1], [0.19, 0.24], [0.12, 0.31], [0.02, 0.31]], 0, 0, 0, 'z', 32)
+        m('steel').bolts(0, 0, -0.07, 0.232, 14, 'z', 0.011).bolts(0, 0, 0.11, 0.232, 14, 'z', 0.011)
+      }
+      b.rbox(0.12, 0, -0.2, 0.34, 0.3, 0.26, 0.04) // bevel input casing
+      b.box(0, -0.24, 0, 0.5, 0.05, 0.5)
+      for (const x of [-0.2, 0.2]) for (const z of [-0.2, 0.2]) m('steel').cyl(x, -0.205, z, 0.022, 0.03, 'y', 6)
+      m('dark').cyl(0.32, 0, -0.24, 0.13, 0.07, 'x', 24)
+      m('red').cyl(0.4, 0, -0.24, 0.155, 0.09, 'x', 24) // holding brake
+      b.motor(0.72, 0, -0.24, 0.17, 0.54, 'x')
+      m('dark').cyl(1.0, 0, -0.24, 0.13, 0.02, 'x', 20)
+      m('dark').box(0.72, -0.2, -0.24, 0.36, 0.06, 0.32).box(0.35, -0.29, -0.12, 1.15, 0.05, 0.55)
+      m('steel').cyl(0, 0, 0.36, 0.075, 0.12, 'z', 24)
+      // Reflective heat shield towards the strand, with shaft opening
+      const o: [number, number][] = [[-0.32, -0.26], [0.4, -0.26], [0.4, 0.34], [-0.32, 0.34]]
+      const hole: [number, number][] = Array.from({ length: 16 }, (_, i) => [Math.cos(-i * 0.3927) * 0.11, Math.sin(-i * 0.3927) * 0.11])
+      m('galv').extrudeZ(o, 0.012, 0, 0, 0.42, hole)
+    },
+    [isHelical],
+  )
+  const cardanJoints = useParts(
+    (m) => {
+      const e = cardanLen / 2
+      for (const s of [-1, 1]) {
+        m('machine').cyl(0, 0, s * (e - 0.02), 0.1, 0.04, 'z', 24)
+        m('steel').bolts(0, 0, s * (e - 0.05), 0.08, 8, 'z', 0.01)
+        for (const k of [-1, 1]) {
+          m('machine').rbox(k * 0.058, 0, s * (e - 0.1), 0.034, 0.09, 0.14, 0.012)
+          m('machine').rbox(0, k * 0.058, s * (e - 0.17), 0.09, 0.034, 0.14, 0.012)
+        }
+        m('steel').cyl(0, 0, s * (e - 0.135), 0.02, 0.16, 'x', 12).cyl(0, 0, s * (e - 0.135), 0.02, 0.16, 'y', 12)
+        m('machine').cyl(0, 0, s * (e - 0.25), 0.07, 0.05, 'z', 20)
+      }
+      m('machine').cyl(0, 0, -cardanLen * 0.12, 0.066, cardanLen * 0.22, 'z', 20)
+    },
+    [cardanLen],
+  )
+
+  const heroPos: [number, number, number] = [g.radiusM + 4.0, 0.35, heroZ]
 
   return (
     <group>
-      {/* ALL WITHDRAWAL DRIVES (VFD Motor + Brake + Coupling + Gearbox + Cardan Shaft) */}
+      {/* ALL WITHDRAWAL DRIVES (VFD motor + brake + gearbox + cardan shaft) */}
       {stations.map((st, i) => {
         const isSel = selectedDrive === i
-        const isHelical = c.gearbox === 'helicalBevel'
         return (
           <group
             key={st.index}
@@ -99,12 +143,11 @@ export function DrivesAndGearbox() {
               selectComponent('drives')
             }}
           >
-            {/* Cardan shaft bridging spray chamber wall to gearbox output */}
             <group
               ref={(el) => {
                 cardanRefs.current[i] = el
               }}
-              position={[0, 0, -(wM / 2 + 0.2 + cardanLen / 2)]}
+              position={[0, 0, -(rollEnd + cardanLen / 2)]}
               onClick={(e) => {
                 e.stopPropagation()
                 setSelectedDrive(i)
@@ -112,74 +155,26 @@ export function DrivesAndGearbox() {
               }}
             >
               <mesh rotation={[Math.PI / 2, 0, 0]} castShadow>
-                <cylinderGeometry args={[0.065, 0.065, cardanLen, 10]} />
+                <cylinderGeometry args={[0.052, 0.052, Math.max(0.1, cardanLen - 0.48), 20]} />
                 <meshStandardMaterial
                   ref={(el) => {
                     torqueGlowRefs.current[i] = el
                   }}
-                  color="#64748b"
-                  metalness={0.8}
-                  roughness={0.3}
+                  color="#8d959a"
+                  metalness={0.7}
+                  roughness={0.4}
                 />
               </mesh>
-              {/* Universal joint yokes at both ends */}
-              <mesh position={[0, 0, cardanLen / 2 - 0.08]}>
-                <boxGeometry args={[0.16, 0.16, 0.16]} />
-                <meshStandardMaterial color="#f59e0b" metalness={0.7} roughness={0.35} />
-              </mesh>
-              <mesh position={[0, 0, -(cardanLen / 2 - 0.08)]}>
-                <boxGeometry args={[0.16, 0.16, 0.16]} />
-                <meshStandardMaterial color="#f59e0b" metalness={0.7} roughness={0.35} />
-              </mesh>
+              <Parts parts={cardanJoints} />
             </group>
-
-            {/* Drive station unit outside the hot zone */}
             <group position={[0, 0, driveZ]}>
-              {/* Gearbox housing (cylindrical bevel-planetary OR rectangular helical-bevel) */}
-              {isHelical ? (
-                <mesh castShadow>
-                  <boxGeometry args={[0.52, 0.42, 0.72]} />
-                  <meshStandardMaterial {...shellMatProps(opDrive, isSel ? '#f97316' : '#1e3a5f', 0.6, 0.42)} />
-                  {opDrive < 0.95 && <Edges color="#94a3b8" />}
-                </mesh>
-              ) : (
-                <mesh rotation={[Math.PI / 2, 0, 0]} castShadow>
-                  <cylinderGeometry args={[0.24, 0.24, 0.72, 18]} />
-                  <meshStandardMaterial {...shellMatProps(opDrive, isSel ? '#f97316' : '#1e3a5f', 0.6, 0.42)} />
-                  {opDrive < 0.95 && <Edges color="#94a3b8" />}
-                </mesh>
-              )}
-
-              {/* Reflective heat shield facing strand */}
-              <mesh position={[0, 0, 0.42]}>
-                <boxGeometry args={[0.58, 0.56, 0.03]} />
-                <meshStandardMaterial color="#cbd5e1" metalness={0.9} roughness={0.22} />
-              </mesh>
-
-              {/* Right-angle bevel input, elastic coupling, holding brake & finned VFD motor */}
-              <group position={[0.46, 0, -0.24]}>
-                {/* Elastic coupling + brake disc */}
-                <mesh position={[-0.14, 0, 0]} rotation={[0, 0, Math.PI / 2]}>
-                  <cylinderGeometry args={[0.14, 0.14, 0.12, 14]} />
-                  <meshStandardMaterial color="#dc2626" metalness={0.55} roughness={0.4} />
-                </mesh>
-                {/* VFD induction motor */}
-                <mesh position={[0.24, 0, 0]} rotation={[0, 0, Math.PI / 2]} castShadow>
-                  <cylinderGeometry args={[0.18, 0.18, 0.52, 16]} />
-                  <meshStandardMaterial {...shellMatProps(opDrive, isSel ? '#fb923c' : '#2563eb', 0.55, 0.4)} />
-                </mesh>
-                {/* Motor terminal box */}
-                <mesh position={[0.22, 0.2, 0]}>
-                  <boxGeometry args={[0.14, 0.1, 0.14]} />
-                  <meshStandardMaterial color="#1d4ed8" metalness={0.5} roughness={0.45} />
-                </mesh>
-              </group>
+              <Parts parts={drive} op={opDrive} tint={isSel ? { blue: '#f97316' } : undefined} />
             </group>
           </group>
         )
       })}
 
-      {/* HERO DETAILED BEVEL-PLANETARY GEARBOX (12/39 bevel + 3 planetary stages 18/36/90 × 3 planets) */}
+      {/* HERO GEARBOX on a display stand beside the drive line */}
       <HeroPlanetaryGearbox
         position={heroPos}
         selectedDrive={selectedDrive}
@@ -287,9 +282,54 @@ function HeroPlanetaryGearbox({
           ? 0.92
           : 0.18
   const cutArc = gearboxView === 'section' ? Math.PI * 1.15 : Math.PI * 2
-  const gearMetalCol = torqueFlow ? '#fb923c' : '#cbd5e1'
-  const planetCol = torqueFlow ? '#f97316' : '#f59e0b'
-  const ringCol = '#475569'
+  const gearMetalCol = torqueFlow ? '#fb923c' : undefined
+  const planetCol = torqueFlow ? '#f97316' : '#d3a552'
+
+  const stand = useParts(
+    (m) => {
+      const floor = GROUND_Y - position[1]
+      m('concrete').box(0.35, floor + 0.15, 0, 3, 0.3, 2.9)
+      for (const z of [-0.75, 0.75]) {
+        m('green').beam([-0.7, -0.9, z], [1.6, -0.9, z], 0.24, 0.2)
+        for (const x of [-0.6, 1.5]) m('green').beam([x, floor + 0.3, z], [x, -1, z], 0.2, 0.2)
+        m('machine').box(0, -0.74, z, 1.15, 0.08, 0.22).box(-0.38, -0.62, z, 0.05, 0.25, 0.2).box(0.38, -0.62, z, 0.05, 0.25, 0.2)
+      }
+      for (const x of [-0.6, 1.5]) m('green').beam([x, -1.08, -0.75], [x, -1.08, 0.75], 0.18, 0.16)
+      m('yellow').box(0.35, floor + 0.31, 1.42, 3, 0.02, 0.06).box(0.35, floor + 0.31, -1.42, 3, 0.02, 0.06)
+    },
+    [position[1]],
+  )
+  // In section view, turn the opening towards the gearbox camera (up and downstream)
+  const isSection = gearboxView === 'section'
+  const housing = useParts(
+    (m) => {
+      const pts: [number, number][] = [[0.3, -0.98], [0.64, -0.98], [0.7, -0.92], [0.7, -0.6], [0.8, -0.6], [0.8, -0.5], [0.7, -0.5]]
+      for (const z of [-0.13, 0.29, 0.71]) pts.push([0.7, z - 0.05], [0.8, z - 0.05], [0.8, z + 0.05], [0.7, z + 0.05])
+      pts.push([0.66, 0.84], [0.3, 0.9], [0.24, 0.9], [0.24, 0.84], [0.62, 0.78], [0.65, 0.7], [0.65, -0.9], [0.3, -0.92], [0.3, -0.98])
+      m('blue').lathe(pts, 0, 0, 0, 'z', 64, cutArc)
+    },
+    [cutArc],
+  )
+  const inputUnit = useParts(
+    (m) => {
+      // Local z runs outwards along the motor axis
+      m('steel').cyl(0, 0, 0.25, 0.045, 0.5, 'z', 20)
+      m('blue').lathe([[0.1, 0.24], [0.2, 0.24], [0.22, 0.4], [0.3, 0.42], [0.3, 0.47], [0.1, 0.47]], 0, 0, 0, 'z', 32)
+      m('red').cyl(0, 0, 0.54, 0.24, 0.13, 'z', 32)
+      m('steel').bolts(0, 0, 0.61, 0.2, 8, 'z', 0.016)
+      m('blue').motor(0, 0, 1.03, 0.27, 0.78, 'z')
+      m('dark').cyl(0, 0, 1.43, 0.2, 0.02, 'z', 24)
+    },
+    [],
+  )
+  const output = useParts(
+    (m) => {
+      m('steel').cyl(0, 0, 0, 0.16, 0.34, 'z', 32).bolts(0, 0, 0.23, 0.26, 10, 'z', 0.028)
+      m('machine').cyl(0, 0, 0.18, 0.32, 0.07, 'z', 40)
+      m('rubber').torus(0, 0, -0.04, 0.2, 0.035, 'z', 32)
+    },
+    [],
+  )
 
   return (
     <group
@@ -299,21 +339,11 @@ function HeroPlanetaryGearbox({
         onSelect()
       }}
     >
-      {/* Heavy pedestal base frame */}
-      <mesh position={[0, -0.82, 0]} castShadow>
-        <boxGeometry args={[1.45, 0.22, 2.3]} />
-        <meshStandardMaterial color="#1f2937" metalness={0.65} roughness={0.5} />
-      </mesh>
-
-      {/* Main Cylindrical Gearbox Housing (supports external, transparent, cutaway, exploded) */}
-      <mesh position={[0, 0, -0.05 - ex * 0.45]} rotation={[Math.PI / 2, 0, 0]}>
-        <cylinderGeometry args={[0.72, 0.72, 1.85, 32, 1, false, 0, cutArc]} />
-        <meshStandardMaterial
-          {...shellMatProps(housingOpacity, '#1e3a5f', 0.62, 0.42)}
-          side={gearboxView === 'section' ? THREE.DoubleSide : THREE.FrontSide}
-        />
-        <Edges color="#60a5fa" />
-      </mesh>
+      <Parts parts={stand} />
+      {/* Cylindrical housing (external, transparent, cutaway, exploded) */}
+      <group position={[0, 0, -ex * 0.45]} rotation={[0, 0, isSection ? -2.71 : 0]}>
+        <Parts parts={housing} op={housingOpacity} />
+      </group>
 
       {/* Translucent Amber Oil Sump Level inside bottom of gearbox */}
       <mesh position={[0, -0.44, -0.05]}>
@@ -321,46 +351,33 @@ function HeroPlanetaryGearbox({
         <meshStandardMaterial color="#d97706" emissive="#92400e" emissiveIntensity={0.35} transparent opacity={0.42} depthWrite={false} />
       </mesh>
 
-      {/* Optional Water Cooling Coil around outer housing */}
-      {[-0.55, -0.25, 0.05, 0.35].map((z, i) => (
-        <mesh key={i} position={[0, 0, z]}>
-          <torusGeometry args={[0.76, 0.025, 8, 28]} />
-          <meshStandardMaterial color="#38bdf8" metalness={0.5} roughness={0.35} />
+      {/* Optional water cooling coil around the housing */}
+      {[-0.32, -0.26, 0.05, 0.11, 0.47, 0.53].map((z) => (
+        <mesh key={z} position={[0, 0, z]} rotation={[0, 0, isSection ? -4.285 : 0]}>
+          <torusGeometry args={[0.725, 0.022, 10, 48, cutArc]} />
+          <Ind p="copper" />
         </mesh>
       ))}
 
-      {/* Reflective Heat Shield on hot strand-facing (+Z) side */}
-      <mesh position={[0, 0, 1.05 + ex * 0.8]}>
-        <boxGeometry args={[1.35, 1.35, 0.04]} />
-        <meshStandardMaterial color="#e2e8f0" metalness={0.92} roughness={0.18} />
+      {/* Reflective heat shield on the strand-facing side */}
+      <mesh position={[0, 0, 1.12 + ex * 0.8]}>
+        <ringGeometry args={[0.36, 0.86, 48]} />
+        <Ind p="galv" side={THREE.DoubleSide} op={gearboxView === 'external' ? 1 : 0.35} />
       </mesh>
 
       {/* INPUT BEVEL STAGE (12 / 39 teeth, 90° right-angle drive from VFD motor) */}
       <group position={[0, 0, -0.78 - ex * 0.7]}>
         {/* Bevel Wheel (39 teeth, Z axis) */}
         <mesh ref={bevelWheelRef} geometry={geos.bevelWheel}>
-          <meshStandardMaterial color={gearMetalCol} emissive={torqueFlow ? '#ea580c' : '#000'} emissiveIntensity={torqueFlow ? 0.5 : 0} metalness={0.82} roughness={0.28} />
+          <Ind p="steel" color={gearMetalCol} emissive={torqueFlow ? '#ea580c' : '#000'} emissiveIntensity={torqueFlow ? 0.5 : 0} />
         </mesh>
         {/* Bevel Pinion (12 teeth, X axis — 90° right-angle input) */}
         <group position={[0.42 + ex * 0.55, 0, -0.08]} rotation={[0, Math.PI / 2, 0]}>
           <mesh ref={bevelPinionRef} geometry={geos.bevelPinion}>
-            <meshStandardMaterial color="#f59e0b" emissive={torqueFlow ? '#f97316' : '#000'} emissiveIntensity={torqueFlow ? 0.7 : 0} metalness={0.82} roughness={0.26} />
+            <meshStandardMaterial color="#d3a552" emissive={torqueFlow ? '#f97316' : '#000'} emissiveIntensity={torqueFlow ? 0.7 : 0} metalness={0.9} roughness={0.26} />
           </mesh>
-          {/* Input shaft, elastic coupling, holding brake & VFD motor */}
-          <mesh position={[0, 0, 0.32]} rotation={[Math.PI / 2, 0, 0]}>
-            <cylinderGeometry args={[0.045, 0.045, 0.65, 12]} />
-            <meshStandardMaterial color="#94a3b8" metalness={0.85} roughness={0.22} />
-          </mesh>
-          {/* Holding Brake */}
-          <mesh position={[0, 0, 0.45]} rotation={[Math.PI / 2, 0, 0]}>
-            <cylinderGeometry args={[0.17, 0.17, 0.12, 18]} />
-            <meshStandardMaterial color="#dc2626" metalness={0.5} roughness={0.4} />
-          </mesh>
-          {/* VFD Motor */}
-          <mesh position={[0, 0, 0.88]} rotation={[Math.PI / 2, 0, 0]} castShadow>
-            <cylinderGeometry args={[0.24, 0.24, 0.62, 20]} />
-            <meshStandardMaterial color="#2563eb" metalness={0.55} roughness={0.38} />
-          </mesh>
+          {/* Input shaft, coupling, holding brake and VFD motor */}
+          <Parts parts={inputUnit} />
         </group>
       </group>
 
@@ -373,7 +390,7 @@ function HeroPlanetaryGearbox({
             {/* Fixed Internal Ring Gear (90 teeth) */}
             <mesh geometry={geos.ring}>
               <meshStandardMaterial
-                color={ringCol}
+                color="#8f989e"
                 metalness={0.75}
                 roughness={0.35}
                 transparent={gearboxView === 'transparent'}
@@ -441,20 +458,7 @@ function HeroPlanetaryGearbox({
 
       {/* OUTPUT SHAFT, ROLLER BEARING, LIP SEAL & CARDAN FLANGE */}
       <group ref={outputFlangeRef} position={[0, 0, 0.82 + ex * 0.65]}>
-        <mesh rotation={[Math.PI / 2, 0, 0]}>
-          <cylinderGeometry args={[0.16, 0.16, 0.34, 20]} />
-          <meshStandardMaterial color="#cbd5e1" metalness={0.88} roughness={0.22} />
-        </mesh>
-        {/* Heavy output flange with 6 bolt holes/bolts */}
-        <mesh position={[0, 0, 0.18]} rotation={[Math.PI / 2, 0, 0]}>
-          <cylinderGeometry args={[0.32, 0.32, 0.07, 24]} />
-          <meshStandardMaterial color={torqueFlow ? '#f97316' : '#94a3b8'} metalness={0.8} roughness={0.28} />
-        </mesh>
-        {/* Labyrinth shaft seal ring */}
-        <mesh position={[0, 0, -0.04]}>
-          <torusGeometry args={[0.2, 0.035, 8, 24]} />
-          <meshStandardMaterial color="#0ea5e9" roughness={0.5} />
-        </mesh>
+        <Parts parts={output} tint={torqueFlow ? { machine: '#f97316' } : undefined} />
       </group>
     </group>
   )

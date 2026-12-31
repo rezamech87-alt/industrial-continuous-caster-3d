@@ -6,13 +6,13 @@
  */
 import { useEffect, useMemo, useRef } from 'react'
 import { useFrame } from '@react-three/fiber'
-import { Edges } from '@react-three/drei'
 import * as THREE from 'three'
 import { componentOpacity, useSimStore } from '../../store/useSimStore'
-import { CASTER_TYPES } from '../../sim/config'
 import { pathPoint } from '../../sim/geometry'
 import { shellAt, sliceAt } from '../../sim/engine'
-import { shellMatProps, steelColor, thermalHeatmapColor } from '../materials'
+import { crispLathe, GROUND_Y, HotSteel, Ind, Molten, Parts, plantDims, useParts, type PaintName, type V3 } from '../kit'
+import { steelColor, thermalHeatmapColor } from '../materials'
+import { softSprite } from '../fx'
 
 const STRAND_SAMPLES = 96
 
@@ -97,9 +97,9 @@ export function StrandAndCooling() {
   const c = ctx.cfg
   const L = ctx.layout
   const g = L.geom
-  const tSpec = CASTER_TYPES[c.type]
-  const wM = c.widthMm / 1000
-  const thM = tSpec.shape === 'round' ? wM : c.thicknessMm / 1000
+  const d = plantDims(ctx)
+  const { wM, thM, segSpan, driveZ } = d
+  const strandOffsets = useMemo(() => d.offsets, [d.offsets.length, d.offsets[0]]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const opSeg = componentOpacity({ globalTransparency: globalT, componentTransparency: compT }, 'segments')
   const shellOpacity = Math.max(0.14, 1 - shellTransparency / 100)
@@ -108,14 +108,6 @@ export function StrandAndCooling() {
   const isWaterMode = inspectionMode === 'waterFlow'
   const isExplodedSeg = inspectionMode === 'explodedSegment' ? Math.max(0.2, explodeFactor) : 0
   const isMaintenance = inspectionMode === 'maintenance'
-
-  // Strand Z offsets for multi-strand casters
-  const strandOffsets = useMemo(() => {
-    const n = c.strands
-    if (n <= 1) return [0]
-    const pitch = tSpec.strandPitchM || 1.3
-    return Array.from({ length: n }, (_, i) => (i - (n - 1) / 2) * pitch)
-  }, [c.strands, tSpec.strandPitchM])
 
   const shellGeo = useMemo(() => createRibbonGeometry(STRAND_SAMPLES), [])
   const coreGeo = useMemo(() => createRibbonGeometry(STRAND_SAMPLES), [])
@@ -126,26 +118,27 @@ export function StrandAndCooling() {
     }
   }, [shellGeo, coreGeo])
 
-  // Instanced rolls (upper + lower for every rollPair across all strands)
+  // Instanced rolls (inner + outer for every rollPair across all strands)
   const rollCount = L.rolls.length * 2 * strandOffsets.length
   const rollInstRef = useRef<THREE.InstancedMesh>(null)
   const bearingInstRef = useRef<THREE.InstancedMesh>(null)
   const nozzleInstRef = useRef<THREE.InstancedMesh>(null)
-  const sprayParticleRef = useRef<THREE.InstancedMesh>(null)
+  const sprayRef = useRef<THREE.Points>(null)
+  const steamRef = useRef<THREE.Points>(null)
 
   const rollMeta = useMemo(() => {
-    const list: { x: number; y: number; z: number; angle: number; r: number; len: number; upper: boolean; seg: number; driven: boolean; s: number }[] = []
+    const list: { x: number; y: number; z: number; angle: number; r: number; len: number; inner: boolean; seg: number; driven: boolean; s: number }[] = []
     for (const zOff of strandOffsets) {
       for (const rp of L.rolls) {
         const pt = pathPoint(g, rp.s)
-        // Outward normal to the strand in XY plane: (-ty, tx) points toward outer radius / -y
+        // (-ty, tx) points to the inner radius of the arc, i.e. upwards on the horizontal part
         const nx = -pt.ty
         const ny = pt.tx
         const r = rp.diameter / 2
         const off = thM / 2 + r + 0.015
         const len = wM + 0.28
-        list.push({ x: pt.x + nx * off, y: pt.y + ny * off, z: zOff, angle: pt.angle, r, len, upper: false, seg: rp.segment, driven: rp.driven, s: rp.s })
-        list.push({ x: pt.x - nx * off, y: pt.y - ny * off, z: zOff, angle: pt.angle, r, len, upper: true, seg: rp.segment, driven: rp.driven, s: rp.s })
+        list.push({ x: pt.x + nx * off, y: pt.y + ny * off, z: zOff, angle: pt.angle, r, len, inner: true, seg: rp.segment, driven: rp.driven, s: rp.s })
+        list.push({ x: pt.x - nx * off, y: pt.y - ny * off, z: zOff, angle: pt.angle, r, len, inner: false, seg: rp.segment, driven: rp.driven, s: rp.s })
       }
     }
     return list
@@ -160,21 +153,26 @@ export function StrandAndCooling() {
       const nx = -pt.ty
       const ny = pt.tx
       for (const side of [-1, 1]) {
-        pts.push({
-          x: pt.x + nx * side * (thM / 2 + 0.34),
-          y: pt.y + ny * side * (thM / 2 + 0.34),
-          z: 0,
-          nx: -nx * side,
-          ny: -ny * side,
-          s,
-          inner: side < 0,
-        })
+        for (const zOff of strandOffsets)
+          for (const f of wM > 0.6 ? [-0.36, -0.12, 0.12, 0.36] : [0])
+            pts.push({
+              x: pt.x + nx * side * (thM / 2 + 0.3),
+              y: pt.y + ny * side * (thM / 2 + 0.3),
+              z: zOff + f * wM,
+              nx: -nx * side,
+              ny: -ny * side,
+              s,
+              inner: side < 0,
+            })
       }
     }
     return pts
-  }, [c.mouldLengthM, c.supportedLengthM, g, thM, quality])
+  }, [c.mouldLengthM, c.supportedLengthM, g, thM, wM, strandOffsets, quality])
 
-  const particleCount = quality === 'low' ? 60 : quality === 'medium' ? 120 : 180
+  const particleCount = quality === 'low' ? 200 : quality === 'medium' ? 600 : 1200
+  const steamCount = quality === 'low' ? 0 : quality === 'medium' ? 36 : 70
+  const sprayPos = useMemo(() => new Float32Array(particleCount * 3), [particleCount])
+  const steamPos = useMemo(() => new Float32Array(steamCount * 3), [steamCount])
   const dummyObj = useMemo(() => new THREE.Object3D(), [])
   const tmpCol = useMemo(() => new THREE.Color(), [])
   const coreCol = useMemo(() => new THREE.Color('#ffaa22'), [])
@@ -195,17 +193,21 @@ export function StrandAndCooling() {
     if (bearingInstRef.current) {
       let bi = 0
       for (const rm of rollMeta) {
-        for (const side of [-1, 1]) {
-          dummyObj.position.set(rm.x, rm.y, rm.z + side * (rm.len / 2 + 0.08))
+        const pt = pathPoint(g, rm.s)
+        const out = rm.inner ? 1 : -1 // away from the strand
+        for (const f of [-0.5, -0.17, 0.17, 0.5]) {
+          const end = Math.abs(f) === 0.5
+          const back = end ? 0.25 : 0.75
+          dummyObj.position.set(rm.x - pt.ty * out * rm.r * back, rm.y + pt.tx * out * rm.r * back, rm.z + f * rm.len + Math.sign(f) * (end ? 0.07 : 0))
           dummyObj.rotation.set(0, 0, rm.angle)
-          dummyObj.scale.set(rm.r * 1.4, rm.r * 1.4, 0.14)
+          dummyObj.scale.set(rm.r * (end ? 2.1 : 1.3), rm.r * 1.5, end ? 0.13 : 0.075)
           dummyObj.updateMatrix()
           bearingInstRef.current.setMatrixAt(bi++, dummyObj.matrix)
         }
       }
       bearingInstRef.current.instanceMatrix.needsUpdate = true
     }
-  }, [nozzleMeta, rollMeta, dummyObj])
+  }, [nozzleMeta, rollMeta, dummyObj, g])
 
   useFrame((_, realDt) => {
     const { sim, ctx: curCtx, paused, timeScale, slowMotion } = useSimStore.getState()
@@ -255,8 +257,8 @@ export function StrandAndCooling() {
       const explodeSegIdx = Math.min(L.segments.length - 1, 3)
       for (let i = 0; i < rollMeta.length; i++) {
         const rm = rollMeta[i]
-        const spin = rollSpinRef.current / rm.r * (rm.upper ? -1 : 1)
-        const ex = rm.seg === explodeSegIdx ? isExplodedSeg * 0.9 * (rm.upper ? -1 : 1) : 0
+        const spin = rollSpinRef.current / rm.r * (rm.inner ? 1 : -1)
+        const ex = rm.seg === explodeSegIdx ? isExplodedSeg * 0.9 * (rm.inner ? 1 : -1) : 0
         const pt = pathPoint(g, rm.s)
         const nx = -pt.ty
         const ny = pt.tx
@@ -270,27 +272,34 @@ export function StrandAndCooling() {
       rollInstRef.current.instanceMatrix.needsUpdate = true
     }
 
-    // 3. Animate spray water & mist particles (capped count for smooth FPS)
-    if (sprayParticleRef.current && nozzleMeta.length > 0) {
-      const spraying = sim.speed > 0.05 || sim.op === 'steadyCasting' || isWaterMode
-      for (let i = 0; i < particleCount; i++) {
-        if (!spraying) {
-          dummyObj.scale.setScalar(0)
-          dummyObj.updateMatrix()
-          sprayParticleRef.current.setMatrixAt(i, dummyObj.matrix)
-          continue
+    // 3. Spray droplets fan out from the nozzles onto the strand; steam drifts up to the hood
+    const spraying = sim.speed > 0.05 || sim.op === 'steadyCasting' || isWaterMode
+    if (sprayRef.current) {
+      sprayRef.current.visible = spraying && nozzleMeta.length > 0
+      if (sprayRef.current.visible) {
+        for (let i = 0; i < particleCount; i++) {
+          const nm = nozzleMeta[i % nozzleMeta.length]
+          const phase = (sim.t * 2.2 + i * 0.137) % 1
+          const spread = (((i * 7919) % 100) / 100 - 0.5) * 0.42 * phase
+          const dist = 0.04 + phase * 0.26
+          sprayPos[i * 3] = nm.x + nm.nx * dist
+          sprayPos[i * 3 + 1] = nm.y + nm.ny * dist
+          sprayPos[i * 3 + 2] = nm.z + spread
         }
-        const nm = nozzleMeta[i % nozzleMeta.length]
-        const phase = (sim.t * 2.2 + i * 0.137) % 1
-        const spreadZ = ((i * 7919) % 100 / 100 - 0.5) * wM * 0.9
-        const dist = 0.04 + phase * 0.34
-        dummyObj.position.set(nm.x + nm.nx * dist, nm.y + nm.ny * dist, nm.z + spreadZ)
-        const sz = (0.025 + phase * 0.045) * (isWaterMode ? 1.8 : 1.0)
-        dummyObj.scale.setScalar(sz)
-        dummyObj.updateMatrix()
-        sprayParticleRef.current.setMatrixAt(i, dummyObj.matrix)
+        sprayRef.current.geometry.attributes.position.needsUpdate = true
       }
-      sprayParticleRef.current.instanceMatrix.needsUpdate = true
+    }
+    if (steamRef.current) {
+      steamRef.current.visible = spraying
+      for (let i = 0; i < steamCount; i++) {
+        const f = ((i * 0.618) % 1) * 0.92 + 0.04
+        const pt = pathPoint(g, c.mouldLengthM + 1 + f * (g.arcEndS - 1))
+        const phase = (sim.t * 0.09 + i * 0.391) % 1
+        steamPos[i * 3] = pt.x - pt.ty * 0.6 + Math.sin(i * 2.4 + phase * 3) * 0.5 + phase * 0.8
+        steamPos[i * 3 + 1] = pt.y + 0.4 + phase * 3.2
+        steamPos[i * 3 + 2] = ((((i * 7919) % 97) / 97) - 0.5) * (segSpan + 0.4)
+      }
+      steamRef.current.geometry.attributes.position.needsUpdate = true
     }
   })
 
@@ -298,6 +307,75 @@ export function StrandAndCooling() {
   const crossPt = pathPoint(g, Math.min(c.supportedLengthM + 8, Math.max(0.2, sectionS)))
   const crossShellMm = shellAt(useSimStore.getState().sim, ctx, sectionS) ?? ctx.half
   const crossLiqFrac = Math.max(0, (ctx.half - crossShellMm) / ctx.half)
+
+  // Split roll: three barrels on one axis with slim necks at the intermediate bearings (unit size)
+  const rollGeo = useMemo(() => {
+    const pts: [number, number][] = [
+      [0.01, -0.56], [0.45, -0.56], [0.45, -0.5], [0.96, -0.5], [1, -0.49], [1, -0.2], [0.55, -0.195], [0.55, -0.145], [1, -0.14],
+      [1, 0.14], [0.55, 0.145], [0.55, 0.195], [1, 0.2], [1, 0.49], [0.96, 0.5], [0.45, 0.5], [0.45, 0.56], [0.01, 0.56],
+    ]
+    return crispLathe(pts, quality === 'low' ? 12 : 20)
+  }, [quality])
+  useEffect(() => () => rollGeo.dispose(), [rollGeo])
+
+  // Curved support girders ("banana beams") carrying the segments, posts, and cooling water mains
+  const support = useParts(
+    (m) => {
+      const sA = c.mouldLengthM + 1.6
+      const sB = c.supportedLengthM + 0.2
+      const at = (s: number, off: number, z: number): V3 => {
+        const pt = pathPoint(g, s)
+        return [pt.x + pt.ty * off, pt.y - pt.tx * off, z] // off > 0: outer radius / below
+      }
+      const n = Math.ceil((sB - sA) / 0.7)
+      const beamZ = [-(segSpan / 2 + 0.12), segSpan / 2 + 0.12]
+      const drives = [driveZ]
+      const run = (z: number, off: number, h: number, w: number) => {
+        for (let i = 0; i < n; i++) {
+          const a = sA + ((sB - sA) * i) / n
+          const b = sA + ((sB - sA) * (i + 1)) / n + 0.02
+          for (const e of [-1, 1]) m('green').bar(at(a, off + (e * h) / 2, z), at(b, off + (e * h) / 2, z), w, 0.05)
+          m('green').bar(at(a, off, z), at(b, off, z), 0.04, h)
+          m('green').bar(at(a, off - h / 2, z), at(a, off + h / 2, z), w * 0.85, 0.03)
+        }
+      }
+      const off = thM / 2 + 0.86
+      for (const z of beamZ) run(z, off, 0.42, 0.3)
+      for (const z of drives) run(z, thM / 2 + 0.72, 0.3, 0.42)
+      for (let s = g.verticalM + 1.2; s < sB; s += 3.1) {
+        for (const z of [...beamZ, ...drives]) {
+          const p = at(s, off + 0.2, z)
+          if (p[1] - GROUND_Y > 0.7) {
+            m('green').beam([p[0], GROUND_Y + 0.3, z], [p[0], p[1], z], 0.36, 0.3, 0.03)
+            m('concrete').box(p[0], GROUND_Y + 0.15, z, 0.8, 0.3, 0.8)
+          } else m('concrete').box(p[0], (GROUND_Y + p[1]) / 2, z, 0.8, Math.max(0.1, p[1] - GROUND_Y), 0.6)
+        }
+      }
+      // Two water mains following the strand on the operator side, with a branch to every segment
+      const mains = [-(thM / 2 + 0.98), -(thM / 2 + 1.16)]
+      const zM = segSpan / 2 + 0.1
+      mains.forEach((o, k) => {
+        const pts: V3[] = []
+        for (let i = 0; i <= n; i++) pts.push(at(sA + ((sB - sA) * i) / n, o, zM + k * 0.05))
+        m(k ? 'galv' : 'water').pipe(pts, k ? 0.045 : 0.075, 10)
+      })
+      for (const seg of L.segments) {
+        if (seg.kind === 'foot') continue
+        const mid = (seg.s0 + seg.s1) / 2
+        m('water').pipe([at(mid, mains[0], zM), at(mid, -(thM / 2 + 0.62), zM), at(mid, -(thM / 2 + 0.62), zM - 0.2)], 0.04, 8)
+      }
+      // Steam exhaust hood on the inner radius with duct to the rear wall
+      const hx = g.radiusM * 0.55
+      const hy = g.meniscusY * 0.7
+      m('galv').extrudeZ([[-1.7, 0], [1.7, 0], [0.7, 1.1], [-0.7, 1.1]], segSpan + 0.4, hx, hy, 0, [[-1.62, 0.02], [1.62, 0.02], [0.62, 1.04], [-0.62, 1.04]])
+      m('galv').box(hx, hy + 1.5, 0, 1.4, 0.9, 1.4).box(hx, hy + 1.6, -(d.hallZ / 2), 1.1, 0.8, d.hallZ - 1)
+      for (let z = -2; z > -d.hallZ + 1; z -= 1.6) m('galv').box(hx, hy + 1.6, z, 1.2, 0.9, 0.05)
+      for (const s of [-1, 1]) m('dark').rod([hx + s * 0.6, hy + 1.9, 0.5], [hx + s * 0.6, d.deckY - 0.3, 0.5], 0.03)
+    },
+    [L, thM, segSpan, driveZ, g, c.mouldLengthM, c.supportedLengthM],
+  )
+
+  const sprite = softSprite()
 
   return (
     <group>
@@ -313,12 +391,9 @@ export function StrandAndCooling() {
         >
           {/* Outer solidifying shell */}
           <mesh geometry={shellGeo} renderOrder={2}>
-            <meshStandardMaterial
+            <HotSteel
               vertexColors
-              emissive="#ff4d00"
-              emissiveIntensity={isTempMode ? 0.25 : 0.42}
-              roughness={0.5}
-              metalness={0.25}
+              glow={isTempMode ? 0.7 : 1.25}
               transparent={shellOpacity < 0.98}
               opacity={shellOpacity}
               depthWrite={shellOpacity >= 0.98}
@@ -327,7 +402,7 @@ export function StrandAndCooling() {
           </mesh>
           {/* Inner liquid crater core (stays bright and solid inside translucent shell!) */}
           <mesh geometry={coreGeo} renderOrder={1}>
-            <meshStandardMaterial color="#fff1a8" emissive="#ff8c00" emissiveIntensity={2.1} roughness={0.2} />
+            <Molten glow={2.4} />
           </mesh>
         </group>
       ))}
@@ -348,30 +423,30 @@ export function StrandAndCooling() {
         </group>
       )}
 
-      {/* INSTANCED GUIDE ROLLS */}
+      {/* INSTANCED SPLIT GUIDE ROLLS */}
       <instancedMesh
+        key={`rolls-${rollCount}`}
         ref={rollInstRef}
-        args={[undefined, undefined, rollCount]}
+        args={[rollGeo, undefined, rollCount]}
         castShadow
         receiveShadow
+        frustumCulled={false}
         onClick={(e) => {
           e.stopPropagation()
           selectComponent('segments')
         }}
       >
-        <cylinderGeometry args={[1, 1, 1, 16]} />
-        <meshStandardMaterial
-          color={selected === 'segments' ? '#94a3b8' : '#7b8794'}
-          metalness={0.82}
-          roughness={0.28}
-        />
+        <Ind p="steel" color="#a9a39d" roughness={0.42} hl={selected === 'segments'} />
       </instancedMesh>
 
-      {/* INSTANCED ROLL BEARING BLOCKS */}
-      <instancedMesh ref={bearingInstRef} args={[undefined, undefined, rollCount * 2]}>
+      {/* INSTANCED ROLL BEARING BLOCKS (ends + intermediate) */}
+      <instancedMesh key={`bearings-${rollCount}`} ref={bearingInstRef} args={[undefined, undefined, rollCount * 4]} castShadow receiveShadow frustumCulled={false}>
         <boxGeometry args={[1, 1, 1]} />
-        <meshStandardMaterial color={isMaintenance ? '#f59e0b' : '#3b4758'} metalness={0.55} roughness={0.45} />
+        <Ind p="machine" color={isMaintenance ? '#f59e0b' : '#6d7478'} />
       </instancedMesh>
+
+      {/* SUPPORT GIRDERS, PIPING, HOOD */}
+      <Parts parts={support} op={Math.max(0.12, isLongitudinal ? 0.25 : opSeg)} tint={isWaterMode ? { water: '#0ea5e9' } : undefined} />
 
       {/* MODULAR SEGMENT FRAMES & HYDRAULIC CLAMPING CYLINDERS */}
       <group
@@ -381,82 +456,112 @@ export function StrandAndCooling() {
         }}
       >
         {L.segments.map((seg) => {
-          const midS = (seg.s0 + seg.s1) / 2
-          const len = Math.max(0.6, seg.s1 - seg.s0 + seg.pitch * 0.6)
-          const pt = pathPoint(g, midS)
-          const spanZ = Math.max(wM + 0.72, strandOffsets.length * (tSpec.strandPitchM || 1.4) + 0.5)
-          const ex = seg.index === Math.min(L.segments.length - 1, 3) ? isExplodedSeg * 1.4 : 0
-          const isFaultSeg =
-            (useSimStore.getState().sim.faults.includes('hydLoss') && seg.index === 8 % L.segments.length) ||
-            (useSimStore.getState().sim.faults.includes('rollGap') && seg.index === 4 % L.segments.length)
-          const frameCol = isFaultSeg
-            ? '#dc2626'
-            : seg.kind === 'straightener'
-              ? '#475569'
-              : seg.kind === 'foot'
-                ? '#64748b'
-                : '#334155'
-
+          const faults = useSimStore.getState().sim.faults
+          const fault =
+            (faults.includes('hydLoss') && seg.index === 8 % L.segments.length) || (faults.includes('rollGap') && seg.index === 4 % L.segments.length)
+          const pt = pathPoint(g, (seg.s0 + seg.s1) / 2)
           return (
             <group key={seg.index} position={[pt.x, pt.y, 0]} rotation={[0, 0, pt.angle]}>
-              {/* Outer-radius lower frame beam */}
-              <mesh position={[thM / 2 + 0.44 + ex, 0, 0]} castShadow>
-                <boxGeometry args={[0.22, len, spanZ]} />
-                <meshStandardMaterial {...shellMatProps(isLongitudinal ? 0.16 : opSeg, frameCol, 0.58, 0.48)} />
-                <Edges color={isFaultSeg ? '#fca5a5' : '#64748b'} />
-              </mesh>
-              {/* Inner-radius upper frame beam */}
-              <mesh position={[-(thM / 2 + 0.44 + ex), 0, 0]} castShadow>
-                <boxGeometry args={[0.22, len, spanZ]} />
-                <meshStandardMaterial {...shellMatProps(isLongitudinal ? 0.16 : opSeg, frameCol, 0.58, 0.48)} />
-                <Edges color={isFaultSeg ? '#fca5a5' : '#64748b'} />
-              </mesh>
-              {/* 4 Hydraulic Clamping Cylinders & Tie Rods per segment */}
-              {seg.kind !== 'foot' &&
-                [-len * 0.34, len * 0.34].map((yl, yi) =>
-                  [-spanZ * 0.44, spanZ * 0.44].map((zl, zi) => (
-                    <group key={`${yi}-${zi}`} position={[0, yl, zl]}>
-                      {/* Tie rod */}
-                      <mesh rotation={[0, 0, Math.PI / 2]}>
-                        <cylinderGeometry args={[0.045, 0.045, thM + 1.15 + ex * 1.4, 8]} />
-                        <meshStandardMaterial color="#cbd5e1" metalness={0.85} roughness={0.25} />
-                      </mesh>
-                      {/* Clamping hydraulic cylinder on inner-radius frame */}
-                      <mesh position={[-(thM / 2 + 0.72 + ex * 1.6), 0, 0]} rotation={[0, 0, Math.PI / 2]}>
-                        <cylinderGeometry args={[0.11, 0.11, 0.42, 12]} />
-                        <meshStandardMaterial color={isFaultSeg ? '#ef4444' : isMaintenance ? '#38bdf8' : '#0284c7'} metalness={0.5} roughness={0.35} />
-                      </mesh>
-                    </group>
-                  )),
-                )}
+              <SegmentFrame
+                len={Math.max(0.6, seg.s1 - seg.s0 + seg.pitch * 0.35)}
+                rows={seg.rollPairs.length}
+                span={segSpan}
+                thM={thM}
+                ex={seg.index === Math.min(L.segments.length - 1, 3) ? isExplodedSeg * 1.4 : 0}
+                foot={seg.kind === 'foot'}
+                op={isLongitudinal ? 0.16 : opSeg}
+                hl={selected === 'segments'}
+                tint={fault ? { machine: '#dc2626', blue: '#ef4444' } : isMaintenance ? { blue: '#38bdf8' } : seg.kind === 'straightener' ? { machine: '#8d9296' } : undefined}
+              />
             </group>
           )
         })}
       </group>
 
-      {/* SECONDARY SPRAY COOLING HEADERS, INSTANCED NOZZLES & PARTICLES */}
+      {/* SECONDARY COOLING: NOZZLES, WATER DROPLETS, STEAM */}
       <group
         onClick={(e) => {
           e.stopPropagation()
           selectComponent('sprays')
         }}
       >
-        <instancedMesh ref={nozzleInstRef} args={[undefined, undefined, Math.max(1, nozzleMeta.length)]}>
-          <coneGeometry args={[0.055, 0.14, 8]} />
-          <meshStandardMaterial color={isWaterMode ? '#38bdf8' : '#0284c7'} emissive={isWaterMode ? '#0ea5e9' : '#000'} emissiveIntensity={isWaterMode ? 0.9 : 0} />
+        <instancedMesh key={`nozzles-${nozzleMeta.length}`} ref={nozzleInstRef} args={[undefined, undefined, Math.max(1, nozzleMeta.length)]} frustumCulled={false}>
+          <cylinderGeometry args={[0.014, 0.034, 0.13, 10]} />
+          <Ind p="brass" emissive={isWaterMode ? '#0ea5e9' : '#000'} emissiveIntensity={isWaterMode ? 0.9 : 0} />
         </instancedMesh>
-
-        <instancedMesh ref={sprayParticleRef} args={[undefined, undefined, particleCount]}>
-          <sphereGeometry args={[1, 6, 6]} />
-          <meshStandardMaterial color="#7dd3fc" emissive="#38bdf8" emissiveIntensity={isWaterMode ? 1.1 : 0.4} transparent opacity={isWaterMode ? 0.65 : 0.35} depthWrite={false} />
-        </instancedMesh>
-
-        {/* Steam exhaust hood above bending/spray chamber */}
-        <mesh position={[g.radiusM * 0.4, g.meniscusY * 0.65, 0]}>
-          <boxGeometry args={[3.2, 1.1, wM + 1.8]} />
-          <meshStandardMaterial {...shellMatProps(Math.min(0.45, opSeg), '#334155', 0.4, 0.7)} />
-        </mesh>
       </group>
+      <points key={`spray-${particleCount}`} ref={sprayRef} frustumCulled={false} raycast={() => null}>
+        <bufferGeometry>
+          <bufferAttribute attach="attributes-position" args={[sprayPos, 3]} />
+        </bufferGeometry>
+        <pointsMaterial map={sprite} color={isWaterMode ? '#38bdf8' : '#e4f2f8'} size={isWaterMode ? 0.11 : 0.075} transparent opacity={isWaterMode ? 0.9 : 0.5} depthWrite={false} />
+      </points>
+      {steamCount > 0 && (
+        <points key={`steam-${steamCount}`} ref={steamRef} frustumCulled={false} raycast={() => null}>
+          <bufferGeometry>
+            <bufferAttribute attach="attributes-position" args={[steamPos, 3]} />
+          </bufferGeometry>
+          <pointsMaterial map={sprite} color="#f2f5f6" size={2.6} transparent opacity={0.085} depthWrite={false} />
+        </points>
+      )}
     </group>
   )
+}
+
+interface SegmentFrameProps {
+  len: number
+  rows: number
+  span: number
+  thM: number
+  ex: number
+  foot: boolean
+  op: number
+  hl: boolean
+  tint?: Partial<Record<PaintName, string>>
+}
+
+/**
+ * One strand guide segment: welded inner and outer frame (side beams + a cross beam behind every
+ * roll), four tie rods with clamping cylinders, spray headers and lifting lugs.
+ * Local axes: x = strand normal (+x is the inner radius / top), y = casting direction, z = across.
+ */
+function SegmentFrame({ len, rows, span, thM, ex, foot, op, hl, tint }: SegmentFrameProps) {
+  const parts = useParts(
+    (m) => {
+      const zSide = span / 2 - 0.12
+      for (const side of foot ? [-1] : [-1, 1]) {
+        const x = side * (thM / 2 + 0.47 + ex)
+        const f = m('machine')
+        for (const s of [-1, 1]) {
+          f.rbox(x, 0, s * zSide, 0.26, len, 0.16, 0.02)
+          f.box(x + side * 0.14, 0, s * zSide, 0.03, len, 0.24)
+        }
+        const n = Math.max(2, rows)
+        for (let i = 0; i < n; i++) {
+          const y = -len / 2 + (len * (i + 0.5)) / n
+          f.box(x + side * 0.02, y, 0, 0.2, 0.05, span - 0.3)
+          f.box(x + side * 0.13, y, 0, 0.025, 0.14, span - 0.3)
+          // Spray header between the rolls
+          if (i < n - 1) m('galv').cyl(side * (thM / 2 + 0.36 + ex), y + len / n / 2, 0, 0.022, span - 0.35, 'z', 8)
+        }
+        for (const z of [-0.17, 0.17]) f.box(x + side * 0.03, 0, z * span, 0.2, len * 0.96, 0.03)
+      }
+      if (foot) return
+      for (const yl of [-len * 0.36, len * 0.36])
+        for (const s of [-1, 1]) {
+          const z = s * zSide
+          const xi = thM / 2 + 0.62 + ex * 1.05
+          m('steel').cyl(-ex * 0.02, yl, z, 0.042, thM + 1.1 + ex * 2.1, 'x', 14)
+          m('dark').cyl(xi + 0.03, yl, z, 0.15, 0.06, 'x', 24)
+          m('blue').cyl(xi + 0.17, yl, z, 0.115, 0.26, 'x', 24)
+          m('dark').cyl(xi + 0.32, yl, z, 0.125, 0.05, 'x', 24)
+          m('steel').bolts(xi + 0.35, yl, z, 0.085, 6, 'x', 0.016)
+          m('steel').cyl(-(thM / 2 + 0.66 + ex), yl, z, 0.075, 0.07, 'x', 6)
+          m('rubber').pipe([[xi + 0.17, yl, z - s * 0.11], [xi + 0.2, yl * 0.6, z - s * 0.24], [xi - 0.02, yl * 0.25, z - s * 0.24]], 0.016, 6)
+        }
+      for (const s of [-1, 1]) m('yellow').torus(thM / 2 + 0.68 + ex, 0, s * span * 0.25, 0.075, 0.02, 'z', 14)
+    },
+    [len, rows, span, thM, ex, foot],
+  )
+  return <Parts parts={parts} op={op} hl={hl} tint={tint} />
 }

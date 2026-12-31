@@ -24,6 +24,11 @@ Publicly available educational and technical materials from the following organi
 - **Vesuvius**, **RHI Magnesita** — ladle slide gates, argon-sealed ladle shrouds, tundish refractory linings, dams and weirs for inclusion flotation, stopper rods vs. tundish slide gates, submerged entry nozzles (SEN) with zirconia slag bands, and alumina clogging mechanisms.
 - **Lechler** — hydraulic water spray nozzles vs. pneumatic air-mist nozzles for secondary cooling zones, turndown ratios, and corner overcooling mitigation.
 
+### 3D surfaces, lighting and appearance
+- **Poly Haven** (https://polyhaven.com, all CC0 / public domain), resized and combined in `src/assets/env/`: `industrial_workshop_foundry` (hall reflections), `damaged_concrete_floor`, `concrete_floor_worn_001`, `rusty_metal_02`, `box_profile_metal_sheet`.
+- **Wikimedia Commons**, category "Continuous casting" (https://commons.wikimedia.org/wiki/Category:Continuous_casting) - plant photos used only as a visual reference for colours, steelwork and slab appearance. No photo is included in the simulator.
+- The 3D machine is an original visual concept for teaching. Its steelwork, supports and drives are not structurally calculated and must not be used for manufacture.
+
 ---
 
 ## 2. Strictly Verified Formulas vs. Illustrative Assumptions

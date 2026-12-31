@@ -13,9 +13,9 @@ test('loads 3D continuous caster simulator, interacts with panels, language, fau
   await expect(page.getByText('Developed by Reza Mardani')).toBeVisible()
 
   // Switch language EN -> DE -> EN
-  await page.getByRole('button', { name: 'EN' }).click()
+  await page.getByRole('button', { name: 'EN', exact: true }).click()
   await expect(page.getByText('Entwickelt von Reza Mardani')).toBeVisible()
-  await page.getByRole('button', { name: 'DE' }).click()
+  await page.getByRole('button', { name: 'DE', exact: true }).click()
   await expect(page.getByText('Developed by Reza Mardani')).toBeVisible()
 
   // Toggle Transparent View
@@ -27,7 +27,7 @@ test('loads 3D continuous caster simulator, interacts with panels, language, fau
   await page.getByRole('button', { name: /Monitoring/i }).click()
   await expect(page.getByText(/FFT Spectrum/i)).toBeVisible()
   await page.getByRole('button', { name: /Slab Quality/i }).click()
-  await expect(page.getByText(/Longitudinal Facial Crack/i)).toBeVisible()
+  await expect(page.getByText(/Longitudinal Facial Crack/i).first()).toBeVisible()
   await page.getByRole('button', { name: /Maintenance/i }).click()
   await expect(page.getByText(/Mould Quick-Change/i)).toBeVisible()
 
@@ -35,7 +35,7 @@ test('loads 3D continuous caster simulator, interacts with panels, language, fau
   await page.getByRole('button', { name: /Configurator/i }).click()
   await expect(page.getByText(/Technical Sales Inquiry Checklist/i)).toBeVisible()
   await page.getByRole('button', { name: /Academy/i }).click()
-  await expect(page.getByText(/Why Continuous Casting/i)).toBeVisible()
+  await expect(page.getByRole('combobox').filter({ hasText: /Why Continuous Casting/i })).toBeVisible()
   await page.getByRole('button', { name: /Faults/i }).click()
   await expect(page.getByText(/One Withdrawal Drive Failed/i)).toBeVisible()
 
